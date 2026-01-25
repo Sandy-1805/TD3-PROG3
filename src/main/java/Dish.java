@@ -4,9 +4,18 @@ import java.util.Objects;
 public class Dish {
     private Integer id;
     private Double price;
+    private Double sellingPrice;
     private String name;
     private DishTypeEnum dishType;
     private List<Ingredient> ingredients;
+
+    public Double getSellingPrice() {
+        return sellingPrice;
+    }
+
+    public void setSellingPrice(Double sellingPrice) {
+        this.sellingPrice = sellingPrice;
+    }
 
     public Double getPrice() {
         return price;
@@ -102,9 +111,9 @@ public class Dish {
     }
 
     public Double getGrossMargin() {
-        if (price == null) {
-            throw new RuntimeException("Price is null");
+        if (sellingPrice == null) {
+            throw new RuntimeException("Le prix de vente est null pour le plat: " + name);
         }
-        return price - getDishCost();
+        return sellingPrice - getDishCost();
     }
 }

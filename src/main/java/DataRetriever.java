@@ -4,31 +4,28 @@ import java.util.List;
 import java.util.stream.Collectors;
 
 public class DataRetriever {
-    public Dish findDishById(Integer id) {
+    Dish findDishById(Integer id) {
         DBConnection dbConnection = new DBConnection();
         Connection connection = dbConnection.getConnection();
         try {
             PreparedStatement preparedStatement = connection.prepareStatement(
                     """
-                    SELECT dish.id as dish_id, dish.name as dish_name, 
-                           dish.dish_type, dish.price as dish_price, 
-                           dish.selling_price as dish_selling_price
-                    FROM dish
-                    WHERE dish.id = ?;
-                    """);
+                            select dish.id as dish_id, dish.name as dish_name, dish_type, dish.price as dish_price, dish.selling_price as dish_selling_price
+                            from dish
+                            where dish.id = ?;
+                            """);
             preparedStatement.setInt(1, id);
             ResultSet resultSet = preparedStatement.executeQuery();
-            
             if (resultSet.next()) {
                 Dish dish = new Dish();
                 dish.setId(resultSet.getInt("dish_id"));
                 dish.setName(resultSet.getString("dish_name"));
                 dish.setDishType(DishTypeEnum.valueOf(resultSet.getString("dish_type")));
-                
-                // Prix de base
-                dish.setPrice(resultSet.getObject("dish_price") == null 
+                dish.setPrice(resultSet.getObject("dish_price") == null
                         ? null : resultSet.getDouble("dish_price"));
-                
+                Object sellingPrice = resultSet.getObject("dish_selling_price");
+                dish.setSellingPrice(sellingPrice == null ? null : resultSet.getDouble("dish_selling_price"));
+                dish.setIngredients(findIngredientByDishId(id));
                 return dish;
             }
             dbConnection.closeConnection(connection);
@@ -38,124 +35,46 @@ public class DataRetriever {
         }
     }
 
-    private List<Ingredient> findIngredientsByDishId(Integer dishId) {
-        DBConnection dbConnection = new DBConnection();
-        Connection connection = dbConnection.getConnection();
-        List<Ingredient> ingredients = new ArrayList<>();
-        
-        try {
-            PreparedStatement preparedStatement = connection.prepareStatement(
-                    """
-                    SELECT i.id, i.name, i.price, i.category,
-                           di.quantity_required, di.unit
-                    FROM ingredient i
-                    INNER JOIN dish_ingredient di ON i.id = di.id_ingredient
-                    WHERE di.id_dish = ?;
-                    """);
-            preparedStatement.setInt(1, dishId);
-            ResultSet resultSet = preparedStatement.executeQuery();
-            
-            while (resultSet.next()) {
-                Ingredient ingredient = new Ingredient();
-                ingredient.setId(resultSet.getInt("id"));
-                ingredient.setName(resultSet.getString("name"));
-                ingredient.setPrice(resultSet.getDouble("price"));
-                ingredient.setCategory(CategoryEnum.valueOf(resultSet.getString("category")));
-                
-                // Définir la quantité requise depuis dish_ingredient
-                ingredient.setQuantity(resultSet.getDouble("quantity_required"));
-                // On pourrait aussi stocker l'unité si nécessaire
-                
-                ingredients.add(ingredient);
-            }
-            dbConnection.closeConnection(connection);
-            return ingredients;
-            
-        } catch (SQLException e) {
-            throw new RuntimeException(e);
-        }
-    }
-
-    public Dish saveDish(Dish toSave) {
+    Dish saveDish(Dish toSave) {
         String upsertDishSql = """
-                INSERT INTO dish (id, price, name, dish_type, selling_price)
-                VALUES (?, ?, ?, ?::dish_type, ?)
-                ON CONFLICT (id) DO UPDATE
-                SET name = EXCLUDED.name,
-                    dish_type = EXCLUDED.dish_type,
-                    price = EXCLUDED.price,
-                    selling_price = EXCLUDED.selling_price
-                RETURNING id
+                    INSERT INTO dish (id, price, name, dish_type)
+                    VALUES (?, ?, ?, ?::dish_type)
+                    ON CONFLICT (id) DO UPDATE
+                    SET name = EXCLUDED.name,
+                        dish_type = EXCLUDED.dish_type
+                    RETURNING id
                 """;
 
         try (Connection conn = new DBConnection().getConnection()) {
             conn.setAutoCommit(false);
             Integer dishId;
-            
             try (PreparedStatement ps = conn.prepareStatement(upsertDishSql)) {
                 if (toSave.getId() != null) {
                     ps.setInt(1, toSave.getId());
                 } else {
                     ps.setInt(1, getNextSerialValue(conn, "dish", "id"));
                 }
-                
-                // Prix de base
                 if (toSave.getPrice() != null) {
                     ps.setDouble(2, toSave.getPrice());
                 } else {
                     ps.setNull(2, Types.DOUBLE);
                 }
-                
                 ps.setString(3, toSave.getName());
                 ps.setString(4, toSave.getDishType().name());
-
                 try (ResultSet rs = ps.executeQuery()) {
                     rs.next();
                     dishId = rs.getInt(1);
                 }
             }
+
+            List<Ingredient> newIngredients = toSave.getIngredients();
+            detachIngredients(conn, dishId, newIngredients);
+            attachIngredients(conn, dishId, newIngredients);
+
             conn.commit();
             return findDishById(dishId);
-            
         } catch (SQLException e) {
             throw new RuntimeException(e);
-        }
-    }
-
-    private void saveDishIngredients(Connection conn, Integer dishId, List<Ingredient> ingredients) throws SQLException {
-        
-        // Supprimer les associations existantes
-        String deleteSql = "DELETE FROM dish_ingredient WHERE id_dish = ?";
-        try (PreparedStatement ps = conn.prepareStatement(deleteSql)) {
-            ps.setInt(1, dishId);
-            ps.executeUpdate();
-        }
-        
-        // Ajouter les nouvelles associations
-        if (ingredients != null && !ingredients.isEmpty()) {
-            String insertSql = """
-                    INSERT INTO dish_ingredient (id_dish, id_ingredient, 
-                                                quantity_required, unit)
-                    VALUES (?, ?, ?, ?)
-                    """;
-            
-            try (PreparedStatement ps = conn.prepareStatement(insertSql)) {
-                for (Ingredient ingredient : ingredients) {
-                    ps.setInt(1, dishId);
-                    ps.setInt(2, ingredient.getId());
-                    
-                    // Utiliser la quantité de l'ingrédient (1.0 par défaut si null)
-                    if (ingredient.getQuantity() != null) {
-                        ps.setDouble(3, ingredient.getQuantity());
-                    } else {
-                        ps.setDouble(3, 1.0);
-                    }
-                    
-                    ps.setString(4, "KG"); // Unité par défaut
-                    ps.addBatch();
-                }
-                ps.executeBatch();
-            }
         }
     }
 
@@ -163,19 +82,16 @@ public class DataRetriever {
         if (newIngredients == null || newIngredients.isEmpty()) {
             return List.of();
         }
-        
         List<Ingredient> savedIngredients = new ArrayList<>();
         DBConnection dbConnection = new DBConnection();
         Connection conn = dbConnection.getConnection();
-        
         try {
             conn.setAutoCommit(false);
             String insertSql = """
-                    INSERT INTO ingredient (id, name, category, price)
-                    VALUES (?, ?, ?::ingredient_category, ?)
-                    RETURNING id
+                        INSERT INTO ingredient (id, name, category, price, required_quantity)
+                        VALUES (?, ?, ?::ingredient_category, ?, ?)
+                        RETURNING id
                     """;
-                    
             try (PreparedStatement ps = conn.prepareStatement(insertSql)) {
                 for (Ingredient ingredient : newIngredients) {
                     if (ingredient.getId() != null) {
@@ -183,10 +99,14 @@ public class DataRetriever {
                     } else {
                         ps.setInt(1, getNextSerialValue(conn, "ingredient", "id"));
                     }
-                    
                     ps.setString(2, ingredient.getName());
                     ps.setString(3, ingredient.getCategory().name());
                     ps.setDouble(4, ingredient.getPrice());
+                    if (ingredient.getQuantity() != null) {
+                        ps.setDouble(5, ingredient.getQuantity());
+                    }else {
+                        ps.setNull(5, Types.DOUBLE);
+                    }
 
                     try (ResultSet rs = ps.executeQuery()) {
                         rs.next();
@@ -211,19 +131,23 @@ public class DataRetriever {
 
     private void detachIngredients(Connection conn, Integer dishId, List<Ingredient> ingredients)
             throws SQLException {
+
+        // NOUVEAU : Supprimer de dish_ingredient au lieu de mettre id_dish à NULL
+        String deleteSql = "DELETE FROM dish_ingredient WHERE id_dish = ?";
+
         if (ingredients == null || ingredients.isEmpty()) {
-            try (PreparedStatement ps = conn.prepareStatement(
-                    "UPDATE ingredient SET id_dish = NULL WHERE id_dish = ?")) {
+            // Supprimer TOUTES les relations de ce plat
+            try (PreparedStatement ps = conn.prepareStatement(deleteSql)) {
                 ps.setInt(1, dishId);
                 ps.executeUpdate();
             }
             return;
         }
 
+        // Supprimer seulement les relations qui ne sont PAS dans la nouvelle liste
         String baseSql = """
-                    UPDATE ingredient
-                    SET id_dish = NULL
-                    WHERE id_dish = ? AND id NOT IN (%s)
+                DELETE FROM dish_ingredient 
+                WHERE id_dish = ? AND id_ingredient NOT IN (%s)
                 """;
 
         String inClause = ingredients.stream()
@@ -249,17 +173,29 @@ public class DataRetriever {
             return;
         }
 
-        String attachSql = """
-                    UPDATE ingredient
-                    SET id_dish = ?
-                    WHERE id = ?
+        // NOUVEAU : Insérer ou mettre à jour dans dish_ingredient
+        String upsertSql = """
+                INSERT INTO dish_ingredient (id_dish, id_ingredient, quantity_required, unit)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT (id_dish, id_ingredient) 
+                DO UPDATE SET 
+                    quantity_required = EXCLUDED.quantity_required,
+                    unit = EXCLUDED.unit
                 """;
 
-        try (PreparedStatement ps = conn.prepareStatement(attachSql)) {
+        try (PreparedStatement ps = conn.prepareStatement(upsertSql)) {
             for (Ingredient ingredient : ingredients) {
                 ps.setInt(1, dishId);
                 ps.setInt(2, ingredient.getId());
-                ps.addBatch(); // Can be substitute ps.executeUpdate() but bad performance
+
+                // Utilise la quantité de l'ingrédient, ou 0.0 si null
+                Double quantite = ingredient.getQuantity();
+                ps.setDouble(3, quantite != null ? quantite : 0.0);
+
+                // Pour l'instant, on met "KG" par défaut
+                ps.setString(4, "KG");
+
+                ps.addBatch();
             }
             ps.executeBatch();
         }
@@ -272,9 +208,11 @@ public class DataRetriever {
         try {
             PreparedStatement preparedStatement = connection.prepareStatement(
                     """
-                            select ingredient.id, ingredient.name, ingredient.price, ingredient.category, ingredient.required_quantity
-                            from ingredient where id_dish = ?;
-                            """);
+                    SELECT i.id, i.name, i.price, i.category, di.quantity_required
+                    FROM ingredient i
+                    JOIN dish_ingredient di ON i.id = di.id_ingredient
+                    WHERE di.id_dish = ?;
+                    """);
             preparedStatement.setInt(1, idDish);
             ResultSet resultSet = preparedStatement.executeQuery();
             while (resultSet.next()) {
@@ -283,8 +221,8 @@ public class DataRetriever {
                 ingredient.setName(resultSet.getString("name"));
                 ingredient.setPrice(resultSet.getDouble("price"));
                 ingredient.setCategory(CategoryEnum.valueOf(resultSet.getString("category")));
-                Object requiredQuantity = resultSet.getObject("required_quantity");
-                ingredient.setQuantity(requiredQuantity == null ? null : resultSet.getDouble("required_quantity"));
+                Object requiredQuantity = resultSet.getObject("quantity_required");
+                ingredient.setQuantity(requiredQuantity == null ? null : resultSet.getDouble("quantity_required"));
                 ingredients.add(ingredient);
             }
             dbConnection.closeConnection(connection);
