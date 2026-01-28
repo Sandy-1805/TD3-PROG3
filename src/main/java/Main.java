@@ -1,4 +1,7 @@
+import java.time.LocalDateTime;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 
 public class Main {
     public static void main(String[] args) {
@@ -95,7 +98,126 @@ public class Main {
             System.out.println("\nERREUR : " + e.getMessage());
             e.printStackTrace();
         }
+
+
+
+
+        System.out.println("=== TD4 : SYSTÈME COMPLET DE GESTION DES STOCKS ===\n");
+
+        // 1. Afficher tous les stocks actuels
+        System.out.println("1. ÉTAT DES STOCKS INITIAUX :");
+        dataRetriever.getAllStocks();
+
+        // 2. Simuler une vente de plat (diminue les stocks)
+        System.out.println("\n2. SIMULATION : Vente d'un 'Gâteau au chocolat' (ID:4)");
+        System.out.println("   Ingrédients nécessaires :");
+
+        Dish gateau = dataRetriever.findDishById(4);
+        for (Ingredient ing : gateau.getIngredients()) {
+            Double stockActuel = dataRetriever.getCurrentStock(ing.getId());
+            Double quantiteNecessaire = ing.getQuantity();
+
+            System.out.println("   - " + ing.getName() +
+                               " : besoin de " + quantiteNecessaire + " KG" +
+                               ", stock actuel : " + stockActuel + " KG");
+
+            if (stockActuel >= quantiteNecessaire) {
+                // Ajouter un mouvement négatif (utilisation)
+                StockMovement utilisation = new StockMovement();
+                utilisation.setIngredientId(ing.getId());
+                utilisation.setQuantity(-quantiteNecessaire);
+                utilisation.setUnit("KG");
+                utilisation.setMovementDate(LocalDateTime.now());
+
+                // Charger l'ingrédient, ajouter le mouvement, sauvegarder
+                Ingredient ingredientMaj = dataRetriever.findIngredientById(ing.getId());
+                ingredientMaj.getStockMovementList().add(utilisation);
+                dataRetriever.saveIngredient(ingredientMaj);
+
+                System.out.println("     ✓ Stock diminué de " + quantiteNecessaire + " KG");
+            } else {
+                System.out.println("     ✗ STOCK INSUFFISANT ! Commande nécessaire.");
+            }
+        }
+
+        // 3. Simuler un réapprovisionnement
+        System.out.println("\n3. SIMULATION : Réapprovisionnement de Tomate");
+        Ingredient tomate = dataRetriever.findIngredientById(2);
+
+        Double quantiteAchetee = 10.0;
+
+        StockMovement reappro = new StockMovement();
+        reappro.setIngredientId(tomate.getId());
+        reappro.setQuantity(quantiteAchetee);
+        reappro.setUnit("KG");
+        reappro.setMovementDate(LocalDateTime.now());
+
+        tomate.getStockMovementList().add(reappro);
+        dataRetriever.saveIngredient(tomate);
+        System.out.println("   ✓ " + quantiteAchetee + " KG de tomates ajoutés au stock");
+
+
+        // 4. Vérifier les stocks finaux
+        System.out.println("\n4. ÉTAT DES STOCKS FINAUX :");
+        dataRetriever.getAllStocks();
+
+        // 5. Tester qu'on ne peut pas modifier un mouvement existant
+        System.out.println("\n5. TEST : Immuabilité des mouvements");
+        System.out.println("   Tentative de modification d'un mouvement existant...");
+
+        // Prendre le premier mouvement de tomate
+        Ingredient tomateAvecMouvements = dataRetriever.findIngredientById(2);
+        if (!tomateAvecMouvements.getStockMovementList().isEmpty()) {
+            StockMovement premierMouvement = tomateAvecMouvements.getStockMovementList().get(0);
+            Double ancienneQuantite = premierMouvement.getQuantity();
+
+            // Essayer de modifier la quantité
+            premierMouvement.setQuantity(999.0); // Modification tentée
+
+            // Sauvegarder (devrait ignorer ce mouvement car il a un ID)
+            dataRetriever.saveIngredient(tomateAvecMouvements);
+
+            // Recharger pour vérifier
+            Ingredient tomateVerif = dataRetriever.findIngredientById(2);
+            Double nouvelleQuantite = tomateVerif.getStockMovementList().get(0).getQuantity();
+
+            if (Math.abs(nouvelleQuantite - ancienneQuantite) < 0.001) {
+                System.out.println("     SUCCÈS : Le mouvement n'a pas été modifié (immuable)");
+                System.out.println("     Ancienne quantité : " + ancienneQuantite);
+                System.out.println("     Nouvelle quantité : " + nouvelleQuantite);
+            } else {
+                System.out.println("     ÉCHEC : Le mouvement a été modifié (bug)");
+            }
+        }
+
+        // 6. Calculer la valeur du stock total
+        System.out.println("\n6. VALEUR TOTALE DU STOCK :");
+        Double valeurTotale = 0.0;
+        Map<Integer, Double> stocks = dataRetriever.getAllStocks();
+
+        for (Map.Entry<Integer, Double> entry : stocks.entrySet()) {
+            Integer ingredientId = entry.getKey();
+            Double quantite = entry.getValue();
+
+            // Trouver le prix de l'ingrédient
+            try {
+                Ingredient ing = dataRetriever.findIngredientById(ingredientId);
+                Double prix = ing.getPrice();
+                Double valeur = quantite * prix;
+                valeurTotale += valeur;
+
+                System.out.println("   - " + ing.getName() +
+                                   " : " + quantite + " KG × " + prix +
+                                   " Ar/KG = " + valeur + " Ar");
+            } catch (Exception e) {
+                // Ignorer
+            }
+        }
+        System.out.println("   TOTAL : " + valeurTotale + " Ar");
+
+        System.out.println("\n=== FIN DU SYSTÈME DE GESTION DES STOCKS ===");
     }
+}
 
     // Log after changes
 //        dish.setIngredients(List.of(new Ingredient(1), new Ingredient(2)));
@@ -105,4 +227,4 @@ public class Main {
     // Ingredient creations
     //List<Ingredient> createdIngredients = dataRetriever.createIngredients(List.of(new Ingredient(null, "Fromage", CategoryEnum.DAIRY, 1200.0)));
     //System.out.println(createdIngredients);
-}
+

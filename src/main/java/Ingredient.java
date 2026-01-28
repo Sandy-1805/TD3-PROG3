@@ -1,3 +1,5 @@
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Objects;
 
 public class Ingredient {
@@ -7,6 +9,22 @@ public class Ingredient {
     private Double price;
     private Dish dish;
     private Double quantity;
+    private List<StockMovement> stockMovementList = new ArrayList<>();
+
+    public List<StockMovement> getStockMovementList() {
+        return stockMovementList;
+    }
+    public void setStockMovementList(List<StockMovement> stockMovementList) {
+        this.stockMovementList = stockMovementList;
+    }
+
+    public Double getCurrentStock() {
+        double stock = 0.0;
+        for (StockMovement movement : stockMovementList) {
+            stock += movement.getQuantity();
+        }
+        return stock;
+    }
 
     public Double getQuantity() {
         return quantity;
@@ -95,6 +113,7 @@ public class Ingredient {
                 ", price=" + price +
                 ", dishName=" + getDishName() +
                 ", quantity=" + quantity +
+                "currentStock=" + getCurrentStock() +
                 '}';
     }
 }

@@ -1,6 +1,8 @@
 import java.sql.*;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Collectors;
 
 public class DataRetriever {
@@ -215,8 +217,9 @@ public class DataRetriever {
                     """);
             preparedStatement.setInt(1, idDish);
             ResultSet resultSet = preparedStatement.executeQuery();
+            Ingredient ingredient = null;
             while (resultSet.next()) {
-                Ingredient ingredient = new Ingredient();
+                ingredient = new Ingredient();
                 ingredient.setId(resultSet.getInt("id"));
                 ingredient.setName(resultSet.getString("name"));
                 ingredient.setPrice(resultSet.getDouble("price"));
@@ -225,6 +228,8 @@ public class DataRetriever {
                 ingredient.setQuantity(requiredQuantity == null ? null : resultSet.getDouble("quantity_required"));
                 ingredients.add(ingredient);
             }
+            List<StockMovement> movements = findStockMovementsByIngredientId(ingredient.getId());
+            ingredient.setStockMovementList(movements);
             dbConnection.closeConnection(connection);
             return ingredients;
         } catch (SQLException e) {
@@ -260,7 +265,9 @@ public class DataRetriever {
                     "Any sequence found for " + tableName + "." + columnName
             );
         }
-        updateSequenceNextValue(conn, tableName, columnName, sequenceName);
+
+        // Supprime l'appel à updateSequenceNextValue
+        // updateSequenceNextValue(conn, tableName, columnName, sequenceName);
 
         String nextValSql = "SELECT nextval(?)";
 
@@ -281,6 +288,219 @@ public class DataRetriever {
 
         try (PreparedStatement ps = conn.prepareStatement(setValSql)) {
             ps.executeQuery();
+        }
+    }
+
+
+
+    public List<StockMovement> findStockMovementsByIngredientId(Integer ingredientId) {
+        DBConnection dbConnection = new DBConnection();
+        Connection connection = dbConnection.getConnection();
+        List<StockMovement> movements = new ArrayList<>();
+
+        try {
+            PreparedStatement ps = connection.prepareStatement(
+                    "SELECT id, id_ingredient, quantity, unit, movement_date " +
+                    "FROM stock_movement WHERE id_ingredient = ? " +
+                    "ORDER BY movement_date");
+            ps.setInt(1, ingredientId);
+            ResultSet rs = ps.executeQuery();
+
+            while (rs.next()) {
+                StockMovement movement = new StockMovement();
+                movement.setId(rs.getInt("id"));
+                movement.setIngredientId(rs.getInt("id_ingredient"));
+                movement.setQuantity(rs.getDouble("quantity"));
+                movement.setUnit(rs.getString("unit"));
+                movement.setMovementDate(rs.getTimestamp("movement_date").toLocalDateTime());
+                movements.add(movement);
+            }
+
+            dbConnection.closeConnection(connection);
+            return movements;
+
+        } catch (SQLException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+
+    public Ingredient saveIngredient(Ingredient toSave) {
+        // 1. Sauvegarder l'ingrédient lui-même
+        String upsertIngredientSql = """
+            INSERT INTO ingredient (id, name, category, price)
+            VALUES (?, ?, ?::ingredient_category, ?)
+            ON CONFLICT (id) DO UPDATE
+            SET name = EXCLUDED.name,
+                category = EXCLUDED.category,
+                price = EXCLUDED.price
+            RETURNING id
+            """;
+
+        try (Connection conn = new DBConnection().getConnection()) {
+            conn.setAutoCommit(false);
+            Integer ingredientId;
+
+            try (PreparedStatement ps = conn.prepareStatement(upsertIngredientSql)) {
+                if (toSave.getId() != null) {
+                    ps.setInt(1, toSave.getId());
+                } else {
+                    ps.setInt(1, getNextSerialValue(conn, "ingredient", "id"));
+                }
+
+                ps.setString(2, toSave.getName());
+                ps.setString(3, toSave.getCategory().name());
+                ps.setDouble(4, toSave.getPrice());
+
+                try (ResultSet rs = ps.executeQuery()) {
+                    rs.next();
+                    ingredientId = rs.getInt(1);
+                    toSave.setId(ingredientId);
+                }
+            }
+
+            // 2. Sauvegarder les mouvements de stock (question 2b)
+            saveStockMovements(conn, ingredientId, toSave.getStockMovementList());
+
+            conn.commit();
+            return findIngredientById(ingredientId); // À créer cette méthode
+
+        } catch (SQLException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    // Méthode auxiliaire pour sauvegarder les mouvements
+    private void saveStockMovements(Connection conn, Integer ingredientId,
+                                    List<StockMovement> movements) throws SQLException {
+        if (movements == null || movements.isEmpty()) {
+            return;
+        }
+
+        // Requête pour les NOUVEAUX mouvements (id = null)
+        String insertNewMovementSql = """
+            INSERT INTO stock_movement (id_ingredient, quantity, unit, movement_date)
+            VALUES (?, ?, ?, ?)
+            """;
+
+        // Requête pour les mouvements EXISTANTS (on ne fait rien selon l'énoncé)
+        // Mais on doit quand même les ignorer proprement
+
+        try (PreparedStatement ps = conn.prepareStatement(insertNewMovementSql, Statement.RETURN_GENERATED_KEYS)) {
+            int newCount = 0;
+            for (StockMovement movement : movements) {
+                if (movement.getId() == null) {
+                    // Seulement les NOUVEAUX mouvements
+                    ps.setInt(1, ingredientId);
+                    ps.setDouble(2, movement.getQuantity());
+                    ps.setString(3, movement.getUnit() != null ? movement.getUnit() : "KG");
+
+                    if (movement.getMovementDate() != null) {
+                        ps.setTimestamp(4, Timestamp.valueOf(movement.getMovementDate()));
+                    } else {
+                        ps.setTimestamp(4, new Timestamp(System.currentTimeMillis()));
+                    }
+
+                    ps.addBatch();
+                    newCount++;
+                }
+            }
+
+            if (newCount > 0) {
+                ps.executeBatch();
+                System.out.println(newCount + " nouveau(x) mouvement(s) de stock ajouté(s)");
+            }
+        }
+    }
+
+    // Méthode pour trouver un ingrédient par son ID (à créer)
+    public Ingredient findIngredientById(Integer id) {
+        DBConnection dbConnection = new DBConnection();
+        Connection connection = dbConnection.getConnection();
+
+        try {
+            PreparedStatement ps = connection.prepareStatement(
+                    "SELECT id, name, category, price FROM ingredient WHERE id = ?");
+            ps.setInt(1, id);
+            ResultSet rs = ps.executeQuery();
+
+            if (rs.next()) {
+                Ingredient ingredient = new Ingredient();
+                ingredient.setId(rs.getInt("id"));
+                ingredient.setName(rs.getString("name"));
+                ingredient.setCategory(CategoryEnum.valueOf(rs.getString("category")));
+                ingredient.setPrice(rs.getDouble("price"));
+
+                // Charger les mouvements de stock
+                List<StockMovement> movements = findStockMovementsByIngredientId(id);
+                ingredient.setStockMovementList(movements);
+
+                return ingredient;
+            }
+
+            dbConnection.closeConnection(connection);
+            throw new RuntimeException("Ingredient not found " + id);
+
+        } catch (SQLException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+
+
+    // Méthode pour calculer le stock actuel d'un ingrédient
+    public Double getCurrentStock(Integer ingredientId) {
+        DBConnection dbConnection = new DBConnection();
+        Connection connection = dbConnection.getConnection();
+
+        try {
+            PreparedStatement ps = connection.prepareStatement(
+                    "SELECT SUM(quantity) as total_stock " +
+                    "FROM stock_movement " +
+                    "WHERE id_ingredient = ?");
+            ps.setInt(1, ingredientId);
+            ResultSet rs = ps.executeQuery();
+
+            if (rs.next()) {
+                Double total = rs.getDouble("total_stock");
+                return rs.wasNull() ? 0.0 : total;
+            }
+
+            dbConnection.closeConnection(connection);
+            return 0.0;
+
+        } catch (SQLException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    // Méthode pour voir tous les stocks
+    public Map<Integer, Double> getAllStocks() {
+        DBConnection dbConnection = new DBConnection();
+        Connection connection = dbConnection.getConnection();
+        Map<Integer, Double> stocks = new HashMap<>();
+
+        try {
+            PreparedStatement ps = connection.prepareStatement(
+                    "SELECT i.id, i.name, COALESCE(SUM(sm.quantity), 0) as stock " +
+                    "FROM ingredient i " +
+                    "LEFT JOIN stock_movement sm ON i.id = sm.id_ingredient " +
+                    "GROUP BY i.id, i.name " +
+                    "ORDER BY i.id");
+            ResultSet rs = ps.executeQuery();
+
+            while (rs.next()) {
+                stocks.put(rs.getInt("id"), rs.getDouble("stock"));
+                System.out.println("   - " + rs.getString("name") +
+                                   " (ID:" + rs.getInt("id") +
+                                   ") : " + rs.getDouble("stock") + " KG");
+            }
+
+            dbConnection.closeConnection(connection);
+            return stocks;
+
+        } catch (SQLException e) {
+            throw new RuntimeException(e);
         }
     }
 }
